@@ -3,7 +3,16 @@ let
   niriPackage = inputs.niri.packages.${pkgs.stdenv.hostPlatform.system}.niri;
 in
 {
+  # The fork's flake leaves the `agent` feature out of its Nix build even though
+  # upstream makes it a default: it is the second input seat behind
+  # `niri msg agent`, so rebuild the package with the full default feature set.
   programs.niri.package = niriPackage.overrideAttrs (prev: {
+    # buildRustPackage has already turned buildFeatures into these cargo
+    # variables by now; overriding the argument alone would not rebuild with
+    # the extra feature.
+    cargoBuildFeatures = (prev.cargoBuildFeatures or [ ]) ++ [ "agent" ];
+    cargoCheckFeatures = (prev.cargoCheckFeatures or [ ]) ++ [ "agent" ];
+
     checkFlags = (prev.checkFlags or [ ]) ++ [
       "--skip=closing_window_stays_in_place_during_left_refill"
       "--skip=closing_windows_stay_in_place_during_rightmost_refill"

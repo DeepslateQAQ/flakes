@@ -24,6 +24,7 @@ let
     ../../modules/user/app/zsh.nix
     ../../modules/user/app/nix-unsafe.nix
     ../../modules/user/app/satty.nix
+    ../../modules/user/app/wl-longshot.nix
     ../../modules/user/app/nixfmt.nix
   ];
 
@@ -40,6 +41,7 @@ let
     ../../modules/user/app/hmcl.nix
     ../../modules/user/app/keepassxc.nix
     ../../modules/user/app/linuxqq.nix
+    ../../modules/user/app/magpie.nix
     ../../modules/user/app/lutris.nix
     ../../modules/user/app/localsend.nix
     ../../modules/user/app/piliplus.nix
@@ -57,6 +59,7 @@ let
     ../../modules/user/app/vlc.nix
     ../../modules/user/app/splayer.nix
     ../../modules/user/app/clipsync.nix
+    ../../modules/user/app/wemeet.nix
     ../../modules/user/app/direnv.nix
     ../../modules/user/app/kdeconnect.nix
     ../../modules/user/app/lmstudio.nix

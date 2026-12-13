@@ -400,6 +400,7 @@ binds {
     Ctrl+Print { screenshot-screen; }
     Alt+Print { screenshot-window; }
     Super+Print { spawn "satty-edit-clipboard"; }
+    Ctrl+Alt+Print hotkey-overlay-title="长截屏" { spawn "wl-longshot-menu"; }
 
     // Applications such as remote-desktop clients and software KVM switches may
     // request that niri stops processing the keyboard shortcuts defined here

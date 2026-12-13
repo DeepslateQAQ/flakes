@@ -22,7 +22,7 @@
     "olm-3.2.16"
     "pnpm-10.29.2"
     "electron-40.10.5"
-    "dingtalk-8.2.8.260818002"
+    "dingtalk-9.0.0.261105002"
   ];
 
   services.openssh.enable = true;

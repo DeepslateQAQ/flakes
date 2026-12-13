@@ -118,6 +118,16 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
+    # Magpie (official release flake)
+    magpie = {
+      # [Github]
+      url = "git+https://github.com/yetone/magpie-releases.git?shallow=1";
+      # [ghfast.top Mirror]
+      # url = "git+https://ghfast.top/https://github.com/yetone/magpie-releases.git?shallow=1";
+
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
     # Niri (SHORiN-KiWATA fork)
     niri = {
       # [ghfast.top Mirror]
