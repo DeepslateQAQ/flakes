@@ -12,7 +12,8 @@
     ../../modules/system/hardware/ddcutil.nix
     ../../modules/system/hardware/wacom.nix
     ../../modules/system/graphics/gnome.nix
-    ../../modules/system/graphics/plymouth.nix
+    ../../modules/system/graphics/kmscon.nix
+    ../../modules/system/graphics/bootvine.nix
     ../../modules/system/app/mihomo.nix
     ../../modules/system/app/easytier.nix
     ../../modules/system/app/mission-center.nix

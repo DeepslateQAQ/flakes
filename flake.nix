@@ -16,6 +16,8 @@
       "https://af-nur.cachix.org"
       "https://nix-community.cachix.org"
       "https://devenv.cachix.org"
+      # [Bootvine Upstream Cache]
+      "https://wvhulle.cachix.org"
       # [Numtide Cache]
       "https://cache.numtide.com"
     ];
@@ -26,6 +28,7 @@
       "af-nur.cachix.org-1:687IgiHqfOdqzW/AXQGtoKO7PH5Tx3kbCRn7XODV17M="
       "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="
       "devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw="
+      "wvhulle.cachix.org-1:heXx8DZMiRsKUx6l1TxNoF+Nmtmz66QEdsonQzc1ir0="
       "niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g="
     ];
     experimental-features = [
@@ -134,6 +137,13 @@
       # url = "git+https://ghfast.top/https://github.com/SHORiN-KiWATA/niri.git?shallow=1";
       # [Github]
       url = "git+https://github.com/SHORiN-KiWATA/niri.git?shallow=1";
+
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
+    # Bootvine (upstream NixOS module: kmscon, theme, initrd service)
+    bootvine = {
+      url = "git+https://codeberg.org/wvhulle/bootvine?rev=b35dd1b4ecfb2b2939098bb08e14168b333fc997&shallow=1";
 
       inputs.nixpkgs.follows = "nixpkgs";
     };
