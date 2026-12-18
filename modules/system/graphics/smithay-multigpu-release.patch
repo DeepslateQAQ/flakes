@@ -1,0 +1,109 @@
+--- a/src/backend/renderer/multigpu/mod.rs
++++ b/src/backend/renderer/multigpu/mod.rs
+@@ -85,7 +85,7 @@
+ pub struct GpuManager<A: GraphicsApi> {
+     api: A,
+     devices: Vec<A::Device>,
+-    dmabuf_cache: HashMap<(DrmNode, DrmNode), Option<(bool, Dmabuf)>>,
++    dmabuf_cache: HashMap<(DrmNode, DrmNode), Option<CopyBuffer>>,
+     span: tracing::Span,
+ }
+ 
+@@ -952,13 +952,21 @@
+     span: tracing::span::EnteredSpan,
+ }
+ 
++#[derive(Debug)]
++struct CopyBuffer {
++    direct: bool,
++    dmabuf: Dmabuf,
++    release: SyncPoint,
++}
++
+ struct TargetData<'target, T: GraphicsApi> {
+     device: &'target mut T::Device,
+-    cached_buffer: &'target mut Option<(bool, Dmabuf)>,
++    cached_buffer: &'target mut Option<CopyBuffer>,
+     format: Fourcc,
+ }
+ 
+ struct TargetFrameData<'target, 'frame, 'buffer, T: GraphicsApi> {
++    release: &'frame mut SyncPoint,
+     device: &'frame mut &'target mut T::Device,
+     framebuffer: &'frame mut <<T::Device as ApiDevice>::Renderer as RendererSuper>::Framebuffer<'buffer>,
+     texture: Option<<<T::Device as ApiDevice>::Renderer as RendererSuper>::TextureId>,
+@@ -1231,7 +1239,7 @@
+         let target_state = if let Some(target) = self.target.as_mut() {
+             let buffer_size = size.to_logical(1).to_buffer(1, Transform::Normal);
+ 
+-            if let Some((_, dmabuf)) = &target.cached_buffer {
++            if let Some(CopyBuffer { dmabuf, .. }) = &target.cached_buffer {
+                 if dmabuf.size() != buffer_size || BufferTrait::format(dmabuf).code != target.format {
+                     *target.cached_buffer = None;
+                 }
+@@ -1240,7 +1248,11 @@
+             if target.cached_buffer.is_none() {
+                 match create_shared_dma_framebuffer::<R, T>(buffer_size, self.render, target) {
+                     Ok(dmabuf) => {
+-                        *target.cached_buffer = Some((true, dmabuf));
++                        *target.cached_buffer = Some(CopyBuffer {
++                            direct: true,
++                            dmabuf,
++                            release: SyncPoint::signaled(),
++                        });
+                     }
+                     Err(err) => {
+                         warn!(
+@@ -1281,13 +1293,21 @@
+                             // drop everything
+                         }
+ 
+-                        *target.cached_buffer = Some((false, dmabuf));
++                        *target.cached_buffer = Some(CopyBuffer {
++                            direct: false,
++                            dmabuf,
++                            release: SyncPoint::signaled(),
++                        });
+                     }
+                 }
+             };
+ 
+-            // try to import on target node
+-            let (direct, dmabuf) = target.cached_buffer.as_mut().unwrap();
++            // Outputs on the same GPU pair can reuse this buffer before the target
++            // has finished sampling it. Order the next write after that read.
++            let CopyBuffer { direct, dmabuf, release } = target.cached_buffer.as_mut().unwrap();
++            if !release.is_reached() {
++                self.render.renderer_mut().wait(release).map_err(Error::Render)?;
++            }
+             // TODO: We could cache that texture all the way back to the GpuManager in a HashMap<WeakDmabuf, Texture>.
+             let texture = (*direct)
+                 .then(|| {
+@@ -1300,7 +1320,7 @@
+                 .transpose()?;
+             let framebuffer = self.render.renderer_mut().bind(dmabuf).map_err(Error::Render)?;
+ 
+-            Some((&mut target.device, framebuffer, texture, target.format))
++            Some((&mut target.device, framebuffer, texture, target.format, release))
+         } else {
+             None
+         };
+@@ -1325,8 +1345,9 @@
+                     .map_err(Error::Render)?
+             }
+             MultiFramebufferInternal::Target(target_framebuffer) => {
+-                let (target_device, render_framebuffer, texture, format) = target_state.unwrap();
++                let (target_device, render_framebuffer, texture, format, release) = target_state.unwrap();
+                 target = Some(TargetFrameData {
++                    release,
+                     device: target_device,
+                     framebuffer: target_framebuffer,
+                     texture,
+@@ -1593,6 +1614,7 @@
+                         )
+                         .map_err(Error::Target)?;
+                     let sync = frame.finish().map_err(Error::Target)?;
++                    *target.release = sync.clone();
+                     render
+                         .renderer_mut()
+                         .cleanup_texture_cache()

@@ -1,4 +1,10 @@
-{ inputs, pkgs, ... }:
+{
+  inputs,
+  lib,
+  pkgs,
+  slateId,
+  ...
+}:
 let
   niriPackage = inputs.niri.packages.${pkgs.stdenv.hostPlatform.system}.niri;
 in
@@ -7,6 +13,12 @@ in
   # upstream makes it a default: it is the second input seat behind
   # `niri msg agent`, so rebuild the package with the full default feature set.
   programs.niri.package = niriPackage.overrideAttrs (prev: {
+    postPatch =
+      (prev.postPatch or "")
+      + lib.optionalString (slateId == "/dpslt/g5000") ''
+        patch -d "$cargoDepsCopy"/smithay-[0-9]* -p1 --fuzz=0 < ${./smithay-multigpu-release.patch}
+      '';
+
     # buildRustPackage has already turned buildFeatures into these cargo
     # variables by now; overriding the argument alone would not rebuild with
     # the extra feature.
