@@ -18,6 +18,8 @@
       "https://devenv.cachix.org"
       # [Bootvine Upstream Cache]
       "https://wvhulle.cachix.org"
+      # [Dux Labs Cache]
+      "https://nix-cache.duxlabs.dev"
       # [Numtide Cache]
       "https://cache.numtide.com"
     ];
@@ -29,6 +31,7 @@
       "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="
       "devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw="
       "wvhulle.cachix.org-1:heXx8DZMiRsKUx6l1TxNoF+Nmtmz66QEdsonQzc1ir0="
+      "dux-1:lrBykuzHKu9F6WsCbK83C9/uOrfqUY1kflRZtrUcMF0="
       "niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g="
     ];
     experimental-features = [
@@ -144,6 +147,32 @@
     # Bootvine (upstream NixOS module: kmscon, theme, initrd service)
     bootvine = {
       url = "git+https://codeberg.org/wvhulle/bootvine?rev=b35dd1b4ecfb2b2939098bb08e14168b333fc997&shallow=1";
+
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
+    # Dux Files (official flake: file manager + Home Manager module)
+    dux-files = {
+      # [Github]
+      url = "git+https://github.com/duxlabs-dev/dux-files.git?shallow=1";
+
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
+    # Dux Edit (official flake: text editor + Home Manager module)
+    dux-edit = {
+      # [Github]
+      url = "git+https://github.com/duxlabs-dev/dux-edit.git?shallow=1";
+
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.dank-qml-common.follows = "dux-files/dank-qml-common";
+      inputs.dux-qt-runtime.follows = "dux-files/dux-qt-runtime";
+    };
+
+    # Dux Search (official flake: indexed filesystem search + Home Manager module)
+    dux-search = {
+      # [Github]
+      url = "git+https://github.com/duxlabs-dev/dux-search.git?shallow=1";
 
       inputs.nixpkgs.follows = "nixpkgs";
     };

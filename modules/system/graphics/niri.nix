@@ -46,8 +46,16 @@ in
   ];
 
   xdg.portal = {
+    extraPortals = [
+      inputs.dux-files.packages.${pkgs.stdenv.hostPlatform.system}.dux-files
+    ];
     config = {
       niri = {
+        "org.freedesktop.impl.portal.FileChooser" = [
+          "dfiles"
+          "gnome"
+          "gtk"
+        ];
         "org.freedesktop.impl.portal.ScreenCast" = [ "niri" ];
         "org.freedesktop.impl.portal.Screenshot" = [ "niri" ];
         default = [

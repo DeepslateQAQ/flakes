@@ -25,6 +25,7 @@ let
     ../../modules/user/app/nix-unsafe.nix
     ../../modules/user/app/satty.nix
     ../../modules/user/app/wl-longshot.nix
+    ../../modules/user/app/dux.nix
     ../../modules/user/app/nixfmt.nix
   ];
 
