@@ -1,0 +1,331 @@
+--- a/src/platform/linux/misc.cpp
++++ b/src/platform/linux/misc.cpp
+@@ -604,9 +604,15 @@
++  static bool managed_by_systemd() {
++    return lizardbyte::common::get_env("SUNSHINE_SYSTEMD_SERVICE") == "1";
++  }
++
+   /**
+    * @brief Restart the Sunshine process through the platform launcher.
+    */
+   void restart() {
+-    // Gracefully clean up and restart ourselves instead of exiting
+-    atexit(restart_on_exit);
++    // Only the service manager can restore the worker's original capabilities.
++    if (!managed_by_systemd()) {
++      atexit(restart_on_exit);
++    }
+     lifetime::exit_sunshine(0, true);
+   }
+
+@@ -1295,6 +1301,11 @@
+
+ #ifdef SUNSHINE_BUILD_DRM
+     if (sources[source::KMS]) {
++      // Encoder probes open a display directly, without refreshing the monitor list.
++      if (config::video.capture == "kms" && managed_by_systemd() && kms_display_names(hwdevice_type).empty()) {
++        BOOST_LOG(warning) << "No KMS output available for this encoder"sv;
++        return nullptr;
++      }
+       BOOST_LOG(info) << "Screencasting with KMS"sv;
+       return kms_display(hwdevice_type, display_name, config);
+     }
+@@ -1385,6 +1396,10 @@
+ #ifdef SUNSHINE_BUILD_DRM
+     if (((config::video.capture.empty() && sources.none()) || config::video.capture == "kms") && verify_kms()) {
+       sources[source::KMS] = true;
++    } else if (config::video.capture == "kms" && managed_by_systemd()) {
++      // Keep the DRM worker available for launch/resume probes before the greeter starts.
++      BOOST_LOG(warning) << "No usable KMS output at startup, keeping KMS selected for later probes"sv;
++      sources[source::KMS] = true;
+     }
+ #endif
+ #ifdef SUNSHINE_BUILD_X11
+--- a/src/platform/linux/kmsgrab.cpp
++++ b/src/platform/linux/kmsgrab.cpp
+@@ -387,6 +387,7 @@
+
+       // Monitor index in the global list
+       std::uint32_t monitor_index;  ///< Monitor index.
++      std::uint32_t plane_id = 0;  ///< Selected plane, or zero until enumeration succeeds.
+
+       platf::touch_port_t viewport;  ///< Viewport.
+     };
+@@ -756,6 +757,9 @@
+        */
+       int get_crtc_index_by_id(std::uint32_t crtc_id) {
+         auto resources = res();
++        if (!resources) {
++          return -1;
++        }
+         for (int i = 0; i < resources->count_crtcs; i++) {
+           if (resources->crtcs[i] == crtc_id) {
+             return i;
+@@ -790,6 +794,10 @@
+         std::vector<connector_t> monitors;
+         std::for_each_n(resources->connectors, resources->count_connectors, [this, &conn_type_count, &monitors](std::uint32_t id) {
+           auto conn = connector(id);
++          if (!conn) {
++            BOOST_LOG(warning) << "Couldn't get DRM connector "sv << id << ": "sv << strerror(errno);
++            return;
++          }
+
+           std::uint32_t crtc_id = 0;
+
+@@ -1043,8 +1051,7 @@
+       int init(const std::string &display_name, const ::video::config_t &config) {
+         delay = ::video::capture_frame_interval(config);
+
+-        int monitor_index = map_display_name_to_monitor_index(display_name);
+-        int monitor = 0;
++        const auto monitor_index = map_display_name_to_monitor_index(display_name);
+
+         fs::path card_dir {"/dev/dri"sv};
+         for (auto &entry : fs::directory_iterator {card_dir}) {
+@@ -1077,19 +1084,17 @@
+             continue;
+           }
+
++          // Match the enumerated output, not the ordinal of a possibly different set of planes.
++          auto pos = std::ranges::find(card_descriptors, filestring, &card_descriptor_t::path);
++          if (pos == card_descriptors.end()) {
++            continue;
++          }
++
+           auto end = std::end(card);
+           for (auto plane = std::begin(card); plane != end; ++plane) {
+-            // Skip unused planes
+-            if (!plane->fb_id) {
+-              continue;
+-            }
+-
+-            if (card.is_cursor(plane->plane_id)) {
+-              continue;
+-            }
+-
+-            if (monitor != monitor_index) {
+-              ++monitor;
++            auto monitor = pos->crtc_to_monitor.find(plane->crtc_id);
++            if (!plane->fb_id || monitor == pos->crtc_to_monitor.end() ||
++                monitor->second.plane_id != plane->plane_id || monitor->second.monitor_index != monitor_index) {
+               continue;
+             }
+
+@@ -1124,18 +1129,6 @@
+
+             BOOST_LOG(info) << "Found monitor for DRM screencasting"sv;
+
+-            // We need to find the correct /dev/dri/card{nr} to correlate the crtc_id with the monitor descriptor
+-            auto pos = std::find_if(std::begin(card_descriptors), std::end(card_descriptors), [&](card_descriptor_t &cd) {
+-              return cd.path == filestring;
+-            });
+-
+-            if (pos == std::end(card_descriptors)) {
+-              // This code path shouldn't happen, but it's there just in case.
+-              // card_descriptors is part of the guesswork after all.
+-              BOOST_LOG(error) << "Couldn't find ["sv << entry.path() << "]: This shouldn't have happened :/"sv;
+-              return -1;
+-            }
+-
+             // TODO: surf_sd = fb->to_sd();
+
+             kms::print(plane.get(), fb.get(), crtc.get());
+@@ -1151,8 +1144,7 @@
+             this->env_logical_width = ::platf::kms::env_logical_width;
+             this->env_logical_height = ::platf::kms::env_logical_height;
+
+-            auto monitor = pos->crtc_to_monitor.find(plane->crtc_id);
+-            if (monitor != std::end(pos->crtc_to_monitor)) {
++            {
+               auto &viewport = monitor->second.viewport;
+
+               width = viewport.width;
+@@ -1177,19 +1169,13 @@
+               offset_y = viewport.offset_y;
+             }
+
+-            // This code path shouldn't happen, but it's there just in case.
+-            // crtc_to_monitor is part of the guesswork after all.
+-            else {
+-              BOOST_LOG(warning) << "Couldn't find crtc_id, this shouldn't have happened :\\"sv;
+-              width = crtc->width;
+-              height = crtc->height;
+-              offset_x = crtc->x;
+-              offset_y = crtc->y;
+-            }
+-
+             plane_id = plane->plane_id;
+             crtc_id = plane->crtc_id;
+             crtc_index = card.get_crtc_index_by_id(plane->crtc_id);
++            if (crtc_index < 0) {
++              BOOST_LOG(warning) << "KMS CRTC disappeared during initialization"sv;
++              return -1;
++            }
+
+             // Find the connector for this CRTC
+             kms::conn_type_count_t conn_type_count;
+@@ -1401,7 +1387,7 @@
+         // true, we'll really have to mmap() the dmabuf and draw that every time.
+         bool cursor_dirty = false;
+
+-        if (!plane->fb_id) {
++        if (!plane || !plane->fb_id || plane->crtc_id != crtc_id) {
+           captured_cursor.visible = false;
+           captured_cursor.fb_id = 0;
+         } else if (plane->fb_id != captured_cursor.fb_id) {
+@@ -1534,6 +1520,10 @@
+         }
+
+         plane_t plane = drmModeGetPlane(card.fd.el, plane_id);
++        if (!plane || !plane->fb_id || plane->crtc_id != crtc_id) {
++          BOOST_LOG(info) << "Reinitializing capture after KMS plane change"sv;
++          return capture_e::reinit;
++        }
+         frame_timestamp = std::chrono::steady_clock::now();
+
+         auto fb = card.fb(plane.get());
+@@ -1710,7 +1700,8 @@
+
+ #ifdef SUNSHINE_BUILD_CUDA
+         if (mem_type == mem_type_e::cuda) {
+-          return cuda::make_avcodec_encode_device(width, height, false);
++          // The CUDA-only RAM converter cannot produce P010. Upload the cropped BGRA frame to GL.
++          return cuda::make_avcodec_gl_encode_device(width, height, 0, 0);
+         }
+ #endif
+
+@@ -1845,6 +1836,7 @@
+        * @return Capture status reported to the streaming pipeline.
+        */
+       int dummy_img(platf::img_t *img) override {
++        std::fill_n(img->data, img->height * img->row_pitch, 0);
+         return 0;
+       }
+
+@@ -2023,6 +2015,12 @@
+           return -1;
+         }
+
++        // Import scanout buffers on their owning GPU. NVIDIA EGL cannot reliably
++        // sample another driver's tiled DMA-BUFs, even when encoder probes pass.
++        if (mem_type == mem_type_e::cuda && !card.is_nvidia()) {
++          BOOST_LOG(info) << "Cross-GPU KMS: using system memory for NVENC"sv;
++          return -1;
++        }
+ #ifdef SUNSHINE_BUILD_VAAPI
+         if (mem_type == mem_type_e::vaapi && !va::validate(card.render_fd.el)) {
+           BOOST_LOG(warning) << "Monitor "sv << display_name << " doesn't support hardware encoding. Reverting back to GPU -> RAM -> GPU"sv;
+@@ -2182,9 +2180,7 @@
+       // unless NVENC is selected manually by the user
+       if (hwdevice_type == mem_type_e::cuda && !card.is_nvidia()) {
+         BOOST_LOG(debug) << file << " is not a CUDA device"sv;
+-        if (config::video.encoder == "nvenc") {
+-          BOOST_LOG(warning) << "Using NVENC with your display connected to a different GPU may not work properly!"sv;
+-        } else {
++        if (config::video.encoder != "nvenc") {
+           continue;
+         }
+       }
+@@ -2201,8 +2197,9 @@
+
+       auto end = std::end(card);
+       for (auto plane = std::begin(card); plane != end; ++plane) {
+-        // Skip unused planes
+-        if (!plane->fb_id) {
++        // Only assign an index to one usable plane per connected output.
++        auto it = crtc_to_monitor.find(plane->crtc_id);
++        if (!plane->fb_id || !plane->crtc_id || it == crtc_to_monitor.end() || it->second.plane_id) {
+           continue;
+         }
+
+@@ -2232,8 +2229,11 @@
+           continue;
+         }
+
+-        auto it = crtc_to_monitor.find(plane->crtc_id);
+-        if (it != std::end(crtc_to_monitor)) {
++        if (!crtc->width || !crtc->height) {
++          continue;
++        }
++        {
++          it->second.plane_id = plane->plane_id;
+           it->second.viewport = platf::touch_port_t {
+             .offset_x = (int) crtc->x,
+             .offset_y = (int) crtc->y,
+@@ -2252,11 +2252,12 @@
+       }
+
++      std::erase_if(crtc_to_monitor, [](const auto &entry) { return !entry.second.plane_id; });
+       cds.emplace_back(kms::card_descriptor_t {
+         std::move(file),
+         std::move(crtc_to_monitor),
+       });
+     }
+
+-    if (!wl::init()) {
++    if (window_system == window_system_e::WAYLAND && !wl::init()) {
+       correlate_to_wayland(cds);
+     }
+--- a/src/platform/linux/cuda.cpp
++++ b/src/platform/linux/cuda.cpp
+@@ -529,8 +529,14 @@
+      * @param img Captured screen image.
+      * @return 0 on success or -1 on failure.
+      */
+-    int convert(platf::img_t &img) override {
+-      auto &descriptor = (egl::img_descriptor_t &) img;
++    int load_frame(platf::img_t &img) {
++      auto *dma_buf = dynamic_cast<egl::img_descriptor_t *>(&img);
++      if (!dma_buf) {
++        // KMS has already cropped the frame and composited the cursor on the capture GPU's side.
++        sws.load_ram(img);
++        return 0;
++      }
++      auto &descriptor = *dma_buf;
+
+       if (descriptor.sequence == 0) {
+         // For dummy images, use a blank RGB texture instead of importing a DMA-BUF
+@@ -549,9 +555,15 @@
+         rgb = std::move(*rgb_opt);
+       }
+
+-      auto fmt_desc = av_pix_fmt_desc_get(sw_format);
+-
+       sws.load_vram(descriptor, offset_x, offset_y, rgb->tex[0], is_yuv444);
++      return 0;
++    }
++
++    int convert(platf::img_t &img) override {
++      if (load_frame(img)) {
++        return -1;
++      }
++      auto fmt_desc = av_pix_fmt_desc_get(sw_format);
+
+       if (is_yuv444) {
+         // Perform the color conversion and scaling in GL
+--- a/src/platform/linux/graphics.h
++++ b/src/platform/linux/graphics.h
+@@ -65,7 +65,7 @@
+ using frame_t = util::safe_ptr<AVFrame, free_frame>;
+
+ namespace gl {
+-  extern GladGLContext ctx;
++  extern thread_local GladGLContext ctx;
+
+   // glEGLImageTargetTexture2DOES (GL_OES_EGL_image) is not part of desktop GL —
+   // it is a GLES extension that must be loaded manually via eglGetProcAddress.
+--- a/src/platform/linux/graphics.cpp
++++ b/src/platform/linux/graphics.cpp
+@@ -53,9 +53,10 @@
+ using namespace std::literals;
+
+ namespace gl {
+-  GladGLContext ctx;  ///< Loaded OpenGL function table for the active context.
++  // Capture and encoding can have current contexts from different vendors on different threads.
++  thread_local GladGLContext ctx;
+
+-  static PFNGLEGLIMAGETARGETTEXTURE2DOESPROC egl_image_target_texture_2d_fn = nullptr;
++  static thread_local PFNGLEGLIMAGETARGETTEXTURE2DOESPROC egl_image_target_texture_2d_fn = nullptr;
+
+   /**
+    * @brief Bind an EGL image to the current OpenGL texture target.

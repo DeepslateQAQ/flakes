@@ -27,7 +27,7 @@
     ../../modules/system/ime/fcitx.nix
     ../../modules/system/app/obs-studio.nix
     # ../../modules/system/app/ollama.nix
-    ../../modules/system/app/sunshine.nix
+    ./sunshine.nix
     ../../modules/system/app/nh.nix
     ../../modules/system/hardware/modem.nix
     ../../modules/system/app/nix-keep-drv.nix
@@ -36,15 +36,26 @@
     ../../modules/system/app/ydotool.nix
   ];
 
+  # NVIDIA/open-gpu-kernel-modules#1343: prepare the boot kernel's GPUs before PCI freeze.
+  hardware.nvidia.package =
+    let
+      driver = config.boot.kernelPackages.nvidiaPackages.${config.hardware.nvidia.branch};
+    in
+    driver
+    // {
+      open = driver.open.overrideAttrs (old: {
+        patches = (old.patches or [ ]) ++ [ ./nvidia-restore-prepare.patch ];
+      });
+    };
+
+  # Keep the dGPU idle until a client needs it, including during early boot.
+  hardware.nvidia.moduleParams.nvidia.NVreg_GpuInitOnProbe = 0;
+
   hardware.nvidia.prime.offload = {
     enable = true;
     enableOffloadCmd = true;
   };
   hardware.nvidia.modesetting.enable = true;
-
-  services.sunshine.package = pkgs.sunshine.override {
-    cudaSupport = true;
-  };
 
   services.pipewire = {
     enable = true;

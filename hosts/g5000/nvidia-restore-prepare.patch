@@ -1,0 +1,339 @@
+Prepare NVIDIA GPUs for kernel hibernation restore
+
+Register the notifier after PM and UVM initialization. Serialize its
+registration with system sleep where exported, without holding the
+system sleep lock across PCI probe. Use the driver PM lock to protect
+probe-time GPU startup and allow first-open initialization if a PM
+transition has already started. Balance nested freeze on recovery.
+
+https://github.com/NVIDIA/open-gpu-kernel-modules/issues/1343
+
+diff --git a/kernel-open/conftest.sh b/kernel-open/conftest.sh
+index 05ebfa6..1f71b4b 100755
+--- a/kernel-open/conftest.sh
++++ b/kernel-open/conftest.sh
+@@ -1376,6 +1376,20 @@ compile_test() {
+             compile_check_conftest "$CODE" "NV_BUS_TYPE_HAS_IOMMU_OPS" "" "types"
+         ;;
+
++        lock_system_sleep_returns_flags)
++            # Linux v6.1 (5950e5d574c6) added the flags argument to
++            # unlock_system_sleep() and made lock_system_sleep() return it.
++            CODE="
++            #include <linux/suspend.h>
++
++            void conftest_lock_system_sleep_returns_flags(void) {
++                unsigned int flags = lock_system_sleep();
++                unlock_system_sleep(flags);
++            }"
++
++            compile_check_conftest "$CODE" "NV_LOCK_SYSTEM_SLEEP_RETURNS_FLAGS" "" "types"
++        ;;
++
+         eventfd_signal_has_counter_arg)
+             #
+             # Determine if eventfd_signal() function has an additional 'counter' argument.
+diff --git a/kernel-open/nvidia/nv-pci.c b/kernel-open/nvidia/nv-pci.c
+index ccc2bcf..7e090a3 100644
+--- a/kernel-open/nvidia/nv-pci.c
++++ b/kernel-open/nvidia/nv-pci.c
+@@ -1028,6 +1028,7 @@ nv_pci_probe_body
+     NvU8 regs_bar_index = nv_bar_index_to_os_bar_index(pci_dev,
+                                                        NV_GPU_BAR_INDEX_REGS);
+     NvBool bar0_requested = NV_FALSE;
++    NvBool pm_read_locked = NV_FALSE;
+
+     nv_printf(NV_DBG_SETUP, "NVRM: probing 0x%x 0x%x, class 0x%x\n",
+         pci_dev->vendor, pci_dev->device, pci_dev->class);
+@@ -1357,6 +1358,21 @@ nv_pci_probe_body
+     /* Resolve per-device init_on_probe from NVreg_GpuInitOnProbe policy. */
+     nv_set_init_on_probe(nv);
+
++    /*
++     * The notifier must see a started GPU in nv_linux_devices. Keep its
++     * PM writer out until probe has published the GPU and enabled runtime
++     * PM. If the writer got here first, use the normal first-open path.
++     * Waiting for resume in probe would block the PM core's probe barrier.
++     */
++    if (nvl->init_on_probe && NVreg_UseKernelSuspendNotifiers)
++    {
++        pm_read_locked = down_read_trylock(&nv_system_pm_lock);
++        if (!pm_read_locked)
++        {
++            nvl->init_on_probe = NV_FALSE;
++        }
++    }
++
+     if (nv_linux_init_open_q(nvl) != 0)
+     {
+         NV_DEV_PRINTF(NV_DBG_ERRORS, nv, "nv_linux_init_open_q() failed!\n");
+@@ -1510,6 +1526,11 @@ nv_pci_probe_body
+      */
+     rm_enable_dynamic_power_management(sp, nv);
+
++    if (pm_read_locked)
++    {
++        up_read(&nv_system_pm_lock);
++    }
++
+     if (nv->ats_support)
+         WRITE_ONCE(nv_ats_supported, NV_TRUE);
+     else
+@@ -1545,6 +1566,11 @@ err_zero_dev:
+ err_not_supported:
+     nv_lock_destroy_locks(sp, nv);
+ failed:
++    if (pm_read_locked)
++    {
++        up_read(&nv_system_pm_lock);
++    }
++
+     if (bar0_requested)
+     {
+         release_mem_region(NV_PCI_RESOURCE_START(pci_dev, regs_bar_index),
+diff --git a/kernel-open/nvidia/nv.c b/kernel-open/nvidia/nv.c
+index 4a65676..748e88b 100644
+--- a/kernel-open/nvidia/nv.c
++++ b/kernel-open/nvidia/nv.c
+@@ -188,6 +188,7 @@ struct rw_semaphore nv_system_pm_lock;
+ #if defined(CONFIG_PM)
+ static nv_power_state_t nv_system_power_state;
+ static nv_pm_action_depth_t nv_system_pm_action_depth;
++static NvBool nv_restore_prepared;
+ struct semaphore nv_system_power_state_lock;
+
+ #include <linux/suspend.h>
+@@ -196,6 +197,32 @@ static int nv_pm_notifier(struct notifier_block *nb, unsigned long event, void *
+ static struct notifier_block nv_pm_nb = {
+     .notifier_call = nv_pm_notifier,
+ };
++
++static int __init nv_register_pm_notifier(void)
++{
++    /*
++     * If software_resume() is already in progress, do not bind a GPU
++     * after missing PM_RESTORE_PREPARE. Release the system sleep lock
++     * before PCI registration, which may wait for unrelated probes.
++     */
++#if NV_IS_EXPORT_SYMBOL_PRESENT_lock_system_sleep && NV_IS_EXPORT_SYMBOL_PRESENT_unlock_system_sleep
++    int rc;
++#if defined(NV_LOCK_SYSTEM_SLEEP_RETURNS_FLAGS)
++    unsigned int flags = lock_system_sleep();
++#else
++    lock_system_sleep();
++#endif
++    rc = register_pm_notifier(&nv_pm_nb);
++#if defined(NV_LOCK_SYSTEM_SLEEP_RETURNS_FLAGS)
++    unlock_system_sleep(flags);
++#else
++    unlock_system_sleep();
++#endif
++    return rc;
++#else
++    return register_pm_notifier(&nv_pm_nb);
++#endif
++}
+ #endif
+
+ void *nvidia_p2p_page_t_cache;
+@@ -940,24 +967,11 @@ static int __init nvidia_init_module(void)
+         return rc;
+     }
+
+-#if defined(CONFIG_PM)
+-    if (NVreg_UseKernelSuspendNotifiers)
+-    {
+-        /* Register PM notifier for automatic suspend/resume */
+-        rc = register_pm_notifier(&nv_pm_nb);
+-        if (rc != 0)
+-        {
+-            nv_printf(NV_DBG_ERRORS, "NVRM: Failed to register PM notifier\n");
+-            goto procfs_exit;
+-        }
+-    }
+-#endif
+-
+     rc = nv_caps_root_init();
+     if (rc < 0)
+     {
+         nv_printf(NV_DBG_ERRORS, "NVRM: failed to initialize capabilities.\n");
+-        goto pm_notifier_exit;
++        goto procfs_exit;
+     }
+
+     rc = nv_caps_imex_init();
+@@ -994,10 +1008,23 @@ static int __init nvidia_init_module(void)
+
+     nv_global_registry_keys_init(sp);
+
++#if defined(CONFIG_PM)
++    /* The notifier needs the device list, PM locks and UVM to be ready. */
++    if (NVreg_UseKernelSuspendNotifiers)
++    {
++        rc = nv_register_pm_notifier();
++        if (rc != 0)
++        {
++            nv_printf(NV_DBG_ERRORS, "NVRM: Failed to register PM notifier\n");
++            goto uvm_exit;
++        }
++    }
++#endif
++
+     rc = nv_drivers_init();
+     if (rc < 0)
+     {
+-        goto uvm_exit;
++        goto pm_notifier_exit;
+     }
+
+     warn_unprobed = (atomic_read(&num_probed_nv_devices) != count);
+@@ -1093,7 +1120,15 @@ partial_chrdev_exit:
+ drivers_exit:
+     nv_drivers_exit();
+
++pm_notifier_exit:
++#if defined(CONFIG_PM)
++    if (NVreg_UseKernelSuspendNotifiers)
++    {
++        unregister_pm_notifier(&nv_pm_nb);
++    }
++
+ uvm_exit:
++#endif
+ #if defined(NV_UVM_ENABLE)
+     nv_uvm_exit();
+ #endif
+@@ -1107,15 +1142,7 @@ caps_imex_exit:
+ caps_root_exit:
+     nv_caps_root_exit();
+
+-pm_notifier_exit:
+-#if defined(CONFIG_PM)
+-    if (NVreg_UseKernelSuspendNotifiers)
+-    {
+-        unregister_pm_notifier(&nv_pm_nb);
+-    }
+-
+ procfs_exit:
+-#endif
+     nv_procfs_exit();
+
+     return rc;
+@@ -1130,6 +1157,13 @@ static void __exit nvidia_exit_module(void)
+     nv_unregister_chrdev(0, NV_MINOR_DEVICE_NUMBER_REGULAR_MAX + 1,
+         &nv_linux_devices_cdev);
+
++#if defined(CONFIG_PM)
++    if (NVreg_UseKernelSuspendNotifiers)
++    {
++        unregister_pm_notifier(&nv_pm_nb);
++    }
++#endif
++
+ #if defined(NV_UVM_ENABLE)
+     nv_uvm_exit();
+ #endif
+@@ -1142,13 +1176,6 @@ static void __exit nvidia_exit_module(void)
+
+     nv_caps_root_exit();
+
+-#if defined(CONFIG_PM)
+-    if (NVreg_UseKernelSuspendNotifiers)
+-    {
+-        unregister_pm_notifier(&nv_pm_nb);
+-    }
+-#endif
+-
+     nv_procfs_exit();
+
+     nv_memdbg_exit();
+@@ -1867,7 +1894,23 @@ static int nv_open_device(nv_state_t *nv, nvidia_stack_t *sp)
+             return -EBUSY;
+         }
+
++        /*
++         * A kernel client can start a GPU left idle by probe without
++         * taking the userspace PM read lock. Do not wait for the PM
++         * writer here: it may be waiting for ldata_lock or open_q.
++         */
++        if (NVreg_UseKernelSuspendNotifiers && !down_read_trylock(&nv_system_pm_lock))
++        {
++            return -EBUSY;
++        }
++
+         rc = nv_start_device(nv, sp);
++
++        if (NVreg_UseKernelSuspendNotifiers)
++        {
++            up_read(&nv_system_pm_lock);
++        }
++
+         if (rc != 0)
+             return rc;
+     }
+@@ -1953,8 +1996,8 @@ static void nvidia_open_deferred(void *nvlfp_raw)
+      * Deferred opens and system suspend are synchronized by an explicit
+      * nvl->open_q flush before suspending.
+      *
+-     * So, it is safe to proceed without nv_system_pm_lock here (in fact, it
+-     * must not be taken to ensure nvl->open_q can make forward progress).
++     * Never block on nv_system_pm_lock here. First open can only try
++     * the read lock so that nvl->open_q can make forward progress.
+      */
+     down(&nvl->ldata_lock);
+     rc = nv_open_device_for_nvlfp(NV_STATE_PTR(nvl), nvlfp->sp, nvlfp);
+@@ -4689,6 +4732,13 @@ static int nv_pm_notifier(struct notifier_block *nb, unsigned long event, void *
+         name = "hibernate";
+         break;
+
++    case PM_RESTORE_PREPARE:
++        /* Quiesce the boot kernel's GPUs before switching to the image kernel. */
++        power_state = NV_POWER_STATE_IN_HIBERNATE;
++        name = "restore prepare";
++        break;
++
++    case PM_POST_RESTORE:
+     case PM_POST_SUSPEND:
+     case PM_POST_HIBERNATION:
+         power_state = NV_POWER_STATE_RUNNING;
+@@ -4705,6 +4755,7 @@ static int nv_pm_notifier(struct notifier_block *nb, unsigned long event, void *
+         return NOTIFY_BAD;
+     }
+
++    nv_restore_prepared = (event == PM_RESTORE_PREPARE);
+     return NOTIFY_OK;
+ }
+
+@@ -5260,6 +5311,15 @@ int nv_pmops_thaw(
+     struct device *dev
+ )
+ {
++    /*
++     * If the boot kernel aborts the restore, undo the nested freeze so
++     * PM_POST_RESTORE can resume the GPU. Leave snapshot thaw unchanged.
++     */
++    if (nv_restore_prepared)
++    {
++        return nv_pmops_resume(dev);
++    }
++
+     return 0;
+ }
+
+diff --git a/kernel-open/nvidia/nvidia.Kbuild b/kernel-open/nvidia/nvidia.Kbuild
+index e1e33a5..b007f87 100644
+--- a/kernel-open/nvidia/nvidia.Kbuild
++++ b/kernel-open/nvidia/nvidia.Kbuild
+@@ -238,9 +238,12 @@ NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_gpl___vma_start_write
+ NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_lockdep_register_key
+ NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_gpl_pci_find_dvsec_capability
+ NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_wait_for_device_probe
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_lock_system_sleep
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_unlock_system_sleep
+ NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_gpl_dma_iova_try_alloc
+ NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_shmem_kernel_file_setup
+
++NV_CONFTEST_TYPE_COMPILE_TESTS += lock_system_sleep_returns_flags
+ NV_CONFTEST_TYPE_COMPILE_TESTS += vmf_insert_pfn_prot
+ NV_CONFTEST_TYPE_COMPILE_TESTS += sysfs_slab_unlink
+ NV_CONFTEST_TYPE_COMPILE_TESTS += proc_ops
