@@ -223,6 +223,7 @@
             (import ./overlays/wemeet.nix)
             (import ./overlays/ccal.nix)
             (import ./overlays/khal.nix)
+            (import ./overlays/tmux.nix)
             (import ./overlays/v4l2loopback.nix)
             (import ./overlays/lenovo-legion.nix)
           ];

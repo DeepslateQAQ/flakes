@@ -33,6 +33,7 @@
     ../../modules/system/app/nix-keep-drv.nix
     # ../../modules/system/hardware/fprintd.nix
     ./tailnets.nix
+    ./usque.nix
     ../../modules/system/app/ydotool.nix
   ];
 

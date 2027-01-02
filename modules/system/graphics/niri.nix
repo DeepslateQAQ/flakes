@@ -13,6 +13,13 @@ in
   # upstream makes it a default: it is the second input seat behind
   # `niri msg agent`, so rebuild the package with the full default feature set.
   programs.niri.package = niriPackage.overrideAttrs (prev: {
+    # libdisplay-info-rs a289046 is no longer on a branch fetchGit can see.
+    cargoDeps = pkgs.rustPlatform.importCargoLock {
+      inherit (prev.cargoDeps) lockFile;
+      allowBuiltinFetchGit = true;
+      outputHashes."libdisplay-info-0.3.0" = "sha256-aP/ZTATArRJDxAf8vXTVBh+UFQTVungUYXk5ifr70rI=";
+    };
+
     postPatch =
       (prev.postPatch or "")
       + lib.optionalString (slateId == "/dpslt/g5000") ''
