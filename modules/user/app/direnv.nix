@@ -1,18 +1,16 @@
 { lib, pkgs, ... }:
 let
-  # nix-direnv 3.2 writes the changed files directly to stderr, bypassing
-  # log_status. Keep the cache checks and replace only their presentation.
-  fileList = lib.concatStringsSep "\n    " [
-    ''echo -n "$_NIX_DIRENV_LOG_PREFIX" >&2''
-    ''printf "%s\n" "''${newer_files[@]:0:5}" >&2''
-    ''[[ ''${#newer_files[@]} -gt 5 ]] && echo "And $((''${#newer_files[@]} - 5)) more" >&2''
-  ];
+  # nix-direnv 4 redirects print-dev-env diagnostics to nix-output.log.
+  # Keep stderr attached to the caller for live nom and native Nix errors.
   nixDirenv = pkgs.runCommandLocal "nix-direnv-monitored" { } ''
     mkdir -p "$out/share/nix-direnv"
     substitute ${pkgs.nix-direnv}/share/nix-direnv/direnvrc "$out/share/nix-direnv/direnvrc" \
-      --replace-fail ${lib.escapeShellArg fileList} "" \
+      --replace-fail ' --verbose --no-warn-dirty' ' --no-warn-dirty' \
       --replace-fail 'if tmp_profile_rc=$(_nix ' 'if tmp_profile_rc=$(_direnv_dev_env ' \
-      --replace-fail 'if [[ $_nix_direnv_allow_fallback -eq 1 ]]; then' 'if _direnv_can_fallback "$profile_rc"; then'
+      --replace-fail ' 2>"$log_path"' "" \
+      --replace-fail ' 2>"''${log_path}"' "" \
+      --replace-fail 'local log_path="''${layout_dir}/nix-output.log"' "" \
+      --replace-fail ' (See ''${log_path} for more information)' ""
   '';
   line = builtins.readFile ./direnv-line.sh;
   report = line + builtins.readFile ./direnv-status.sh;

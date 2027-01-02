@@ -30,7 +30,7 @@ _direnv_dev_env() {
 
 _nix_direnv_info() {
   case $* in
-    'cache invalidated:'*) return 0 ;;
+    'cache invalidated:'*|'Renewing cache') return 0 ;;
     'Using cached dev shell') DIRENV_UI_EVENT=cached ;;
     'Renewed cache')
       if [[ -n ${_direnv_started-} ]]; then
@@ -42,11 +42,12 @@ _nix_direnv_info() {
   esac
 }
 
-_direnv_can_fallback() {
-  # A failed first build has no previous environment to fall back to.
-  if [[ $_nix_direnv_allow_fallback -eq 1 && -f $1 ]]; then
-    return 0
-  fi
+_nix_direnv_error() {
+  log_error "nix-direnv: $*"
+  case $* in
+    'use_flake failed'*|'use_nix failed'*) ;;
+    *) return 0 ;;
+  esac
   unset DIRENV_UI_EVENT
   # A failing .envrc may discard its exports, so report here, before returning.
   if [[ -t 2 ]]; then
@@ -55,7 +56,6 @@ _direnv_can_fallback() {
     local project=${PWD##*/}
     log_error "✗ devShell  ${project//[[:cntrl:]]/}  加载失败"
   fi
-  return 1
 }
 
 _nix_direnv_warning() {
