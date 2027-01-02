@@ -193,6 +193,10 @@
     {
       formatter.x86_64-linux = nixpkgs.legacyPackages.x86_64-linux.nixfmt-tree;
 
+      packages.x86_64-linux.desktop-env = import ./modules/system/graphics/desktop-env.nix {
+        pkgs = nixpkgs.legacyPackages.x86_64-linux;
+      };
+
       nixosModules = {
         nur = { ... }: {
           nixpkgs.overlays = [
